@@ -1,0 +1,12 @@
+{
+  "orig_xmin": 371034.6,
+  "orig_ymin": 9929758,
+  "orig_xmax": 373111.9,
+  "orig_ymax": 9931281,
+  "orig_width": 2077.3,
+  "orig_height": 1523,
+  "desired_size": 1000,
+  "scale_factor": 2.0773,
+  "units": "originally meters; after scaling use NetLogo units = meters / scale_factor",
+  "note": "NetLogo units = original meters divided by scale_factor. To get NetLogo spacing for 250 m, use 250 / scale_factor."
+}

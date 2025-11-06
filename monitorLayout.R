@@ -10,6 +10,7 @@ library(sp)
 library(leaflet)
 library(prettymapr)
 library(ggplot2)
+library(jsonlite)
 getwd()
 
 avs <- read.csv("AVS.csv")
@@ -46,13 +47,14 @@ hr95 <- getverticeshr(kud, percent = 95)
 
 hr_areas <- data.frame(
   Group = "Lagothrix_D",
-  area_95_m2 = hr95@polygons[[1]]@Polygons[[1]]@area
+  area_95_m2 = hr95@polygons[[1]]@area
 )
 
 hr_areas <- hr_areas |>
   mutate(area_95_ha = area_95_m2/10000)
-
+getwd()
 hr95_sf <- st_as_sf(hr95)
+st_write(hr95_sf, "LagoDHR", driver = "ESRI Shapefile")
 plot(hr95, col = adjustcolor("blue", alpha.f = 0.3))
 hr95_sf <- st_transform(hr95_sf, 4326)
 
@@ -194,3 +196,181 @@ leaflet() |>
                    label = "Center") |>
   addScaleBar(position = "bottomleft",
               options = scaleBarOptions(metric = TRUE, imperial = FALSE))
+
+
+shp <- st_read("C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR.shp")
+
+# Check projection — should be UTM (EPSG:32717 or similar)
+st_crs(shp)
+# reproject to standard UTM (in meters)
+shp <- st_transform(shp, 4326)  # or whichever UTM zone you're in
+st_write(shp_fixed, "C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR_UTM.shp", delete_dsn = TRUE)
+
+# === 2. Shift coordinates so the minimum X and Y start near 0 ===
+bbox <- st_bbox(shp)
+shp_centered <- st_transform(shp, st_crs(shp))  # keep projection
+shp_centered <- st_geometry(shp_centered) - c(bbox["xmin"], bbox["ymin"])
+
+# === 3. Scale down coordinates to fit NetLogo’s limits ===
+# NetLogo worlds typically handle coordinates between roughly -1000 and 1000 smoothly.
+# Compute scaling factor based on the largest dimension:
+x_range <- bbox["xmax"] - bbox["xmin"]
+y_range <- bbox["ymax"] - bbox["ymin"]
+scale_factor <- max(x_range, y_range) / 1000  # scale to ~1000 units wide
+
+shp_scaled <- (shp_centered / scale_factor) |> st_as_sf()
+
+# === 4. Save the scaled shapefile ===
+output_path <- "C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR_scaled.shp"
+st_write(shp_scaled, output_path, delete_dsn = TRUE)
+
+# === 5. Check the result ===
+plot(shp_scaled, col = "lightblue", main = "Scaled Lago DHR (for NetLogo)")
+
+st_crs(shp)
+st_bbox(shp)
+
+# -------- USER: edit these paths & settings --------
+in_shp  <- "C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR.shp"
+out_shp <- "C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR_scaled_for_NetLogo.shp"
+meta_json <- "C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR_scaled_metadata.json"
+
+# Desired linear size in NetLogo units (max of width or height after scaling).
+# NetLogo handles on the order of a few hundreds to a few thousands comfortably.
+desired_size <- 1000
+# --------------------------------------------------
+
+# 1. read original shapefile
+shp <- st_read(in_shp, quiet = FALSE)
+
+# check CRS / bbox
+print(st_crs(shp))
+print(st_bbox(shp))
+
+# 2. get original bbox and compute scale
+bbox <- st_bbox(shp)
+orig_xmin <- bbox["xmin"]
+orig_ymin <- bbox["ymin"]
+orig_xmax <- bbox["xmax"]
+orig_ymax <- bbox["ymax"]
+
+orig_width  <- as.numeric(orig_xmax - orig_xmin)
+orig_height <- as.numeric(orig_ymax - orig_ymin)
+max_dim <- max(orig_width, orig_height)
+
+# compute scale_factor so largest dimension -> desired_size
+scale_factor <- max_dim / desired_size
+
+message("Original width: ", orig_width, "  height: ", orig_height)
+message("Computed scale_factor: ", scale_factor, " (divide meters by this to get NetLogo units)")
+
+# 3. shift (origin to xmin,ymin) and scale
+# transform geometry: (x - xmin)/scale_factor, (y - ymin)/scale_factor
+transform_geom <- function(geom) {
+  coords <- st_coordinates(geom)
+  # For multipolygons, st_coordinates gives a matrix with L1,L2 etc; we need to rebuild appropriately.
+  # Easiest approach: use st_geometry + st_shift + st_scale via affine matrix
+}
+
+# Simpler: use geometry operations directly with sf:
+# shift: subtract vector (orig_xmin, orig_ymin); scale: divide by scale_factor
+shp_geom <- st_geometry(shp)
+# subtract xmin, ymin
+shp_shifted <- shp_geom - c(orig_xmin, orig_ymin)
+# divide coordinates by scale_factor
+shp_scaled_geom <- (shp_shifted) / scale_factor
+
+# create new sf object keeping attributes
+shp_scaled <- st_set_geometry(shp, shp_scaled_geom)
+
+# 4. assign a valid projected CRS so NetLogo accepts the shapefile
+# We'll use EPSG:3857 (Web Mercator) as a PROJCS placeholder (NetLogo accepts PROJCS).
+# Note: numeric coordinates are now unitless scaled values — the CRS is just to satisfy NetLogo.
+st_crs(shp_scaled) <- 3857
+
+# 5. write the scaled shapefile
+st_write(shp_scaled, out_shp, delete_dsn = TRUE)
+
+# 6. save metadata so NetLogo can restore distances: xmin,ymin and scale_factor
+meta <- list(
+  orig_xmin = orig_xmin,
+  orig_ymin = orig_ymin,
+  orig_xmax = orig_xmax,
+  orig_ymax = orig_ymax,
+  orig_width = orig_width,
+  orig_height = orig_height,
+  desired_size = desired_size,
+  scale_factor = scale_factor,
+  units = "originally meters; after scaling use NetLogo units = meters / scale_factor",
+  note = "NetLogo units = original meters divided by scale_factor. To get NetLogo spacing for 250 m, use 250 / scale_factor."
+)
+write_json(meta, meta_json, pretty = TRUE, auto_unbox = TRUE)
+
+message("Saved scaled shapefile: ", out_shp)
+message("Saved metadata: ", meta_json)
+
+library(sf)
+
+shp <- st_read("C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR_scaled_for_NetLogo.shp")
+
+# Reproject to UTM Zone 18S
+shp_utm <- st_transform(shp, 32718)
+
+# Save clean shapefile
+st_write(shp_utm, "C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR_clean_UTM18S.shp", delete_dsn = TRUE)
+
+
+library(sf)
+
+# --- Load original shapefile ---
+shp <- st_read("C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR_clean_UTM18S.shp")
+
+# --- Compute original bounding box ---
+bbox <- st_bbox(shp)
+orig_min_x <- bbox["xmin"]
+orig_min_y <- bbox["ymin"]
+orig_max_x <- bbox["xmax"]
+orig_max_y <- bbox["ymax"]
+
+orig_width  <- orig_max_x - orig_min_x
+orig_height <- orig_max_y - orig_min_y
+
+# --- Desired NetLogo world size ---
+desired_width  <- 200
+desired_height <- 200
+
+# --- Scale factor ---
+scale_factor <- min(desired_width / orig_width,
+                    desired_height / orig_height)
+
+# --- Function to scale and close a single polygon ---
+scale_polygon <- function(polygon) {
+  scaled_rings <- lapply(polygon, function(ring) {
+    coords <- ring[,1:2]
+    # Shift lower-left corner to (0,0) and scale
+    coords <- (coords - c(orig_min_x, orig_min_y)) * scale_factor
+    # Ensure ring is closed
+    if (!all(coords[1,] == coords[nrow(coords),])) {
+      coords <- rbind(coords, coords[1,])
+    }
+    coords
+  })
+  st_polygon(scaled_rings)
+}
+
+# --- Transform all geometries ---
+shp_scaled <- st_geometry(shp) |> 
+  lapply(function(g) {
+    # If MULTIPOLYGON, apply to each polygon
+    if (inherits(g, "MULTIPOLYGON")) {
+      st_multipolygon(lapply(g, scale_polygon))
+    } else if (inherits(g, "POLYGON")) {
+      scale_polygon(g)
+    } else {
+      stop("Unsupported geometry type")
+    }
+  }) |> st_sfc(crs = st_crs(shp))
+
+# --- Assign back and save ---
+shp$geometry <- shp_scaled
+st_write(shp, "C:/Users/Jawor/Desktop/R_repos/woollySpatial/LagoDHR/LagoDHR_scaled_for_NetLogo.shp", delete_layer = TRUE)
